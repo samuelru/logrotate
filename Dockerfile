@@ -6,17 +6,15 @@ LABEL license="MIT"
 LABEL copyright="Copyright (c) 2025 Samuel Runggaldier"
 LABEL source="https://github.com/samuelru/logrotate"
 
-# Install required packages
-RUN apk add --no-cache \
+# Bring the base packages up to date and install the required packages.
+# The shell, crond and gzip are provided by BusyBox, which is part of Alpine.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
     logrotate \
-    tzdata \
-    bash \
-    coreutils \
-    findutils \
-    grep
+    tzdata
 
-# Create directory for logs
-RUN mkdir -p /logs
+# Create directories for logs and for the generated configuration
+RUN mkdir -p /logs /run/logrotate
 
 # Copy entrypoint script
 COPY entrypoint.sh /entrypoint.sh
