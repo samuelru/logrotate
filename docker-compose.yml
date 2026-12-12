@@ -5,25 +5,18 @@
 version: '3.8'
 
 services:
-  # Example service that generates logs
-  traefik:
-    image: traefik:latest
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - logs:/logs  # folder containing access.log file
-    ports:
-      - "80:80"
-      - "443:443"
-      - "8080:8080"
+  # Example service that generates logs. Replace it with your own service, for
+  # example Traefik with "--accesslog.filepath=/logs/access.log".
+  # The application has to append to its log file, because logrotate copies the
+  # log and then truncates it in place (copytruncate).
+  app:
+    image: alpine:3
     command:
-      - "--api.insecure=true"
-      - "--providers.docker=true"
-      - "--providers.docker.swarmMode=true"
-      - "--providers.docker.exposedbydefault=false"
-      - "--entrypoints.web.address=:80"
-      - "--entrypoints.websecure.address=:443"
-      - "--accesslog=true"
-      - "--accesslog.filepath=/logs/access.log"
+      - sh
+      - -c
+      - 'while true; do echo "$$(date) example log line" >> /logs/app.log; sleep 1; done'
+    volumes:
+      - logs:/logs  # folder containing app.log
     deploy:
       restart_policy:
         condition: on-failure
@@ -31,19 +24,38 @@ services:
 
   # Logrotate service to rotate logs from other containers
   logrotate:
-    image: samuelrunggaldier/logrotate:latest  # Use latest version, or specify a version like 1.0.0
+    image: samuelrunggaldier/logrotate:latest  # Use latest version, or specify a version like 2.0.0
     volumes:
       - logs:/logs
+      # Generated configuration; needed because the root filesystem is read-only
+      - type: tmpfs
+        target: /run/logrotate
     environment:
       TZ: "Europe/Berlin"
       LOGS_PATH: "/logs/*.log"      # log files to rotate, directory must match volume mount
-      TRIGGER_INTERVAL: daily       # rotate daily, must be one of: daily, weekly, monthly, yearly
-      MAX_SIZE: NONE                # rotate if log file size reaches for example 1K, 1M, 1G
+      TRIGGER_INTERVAL: daily       # must be one of: hourly, daily, weekly, monthly, yearly
+      MAX_SIZE: NONE                # rotate if log file size reaches for example 1k, 1M, 1G
+      MAX_AGE: 365                  # remove rotated log files older than 365 days
       MAX_BACKUPS: 365              # keep 365 backup copies per rotated log file
-      # When using a bind mount like ./logs:/logs on Docker Desktop, set the user/group
-      # that logrotate should use to avoid "insecure permissions" warnings.
-      # SU_USER: root
-      # SU_GROUP: root
+      # If the log directory is writable by a group or by everyone (for example a
+      # bind mount like ./logs:/logs on Docker Desktop), logrotate needs to know
+      # which user to rotate as. Use the UID/GID that owns the log files; this
+      # needs a writable root filesystem (remove read_only below).
+      # SU_USER: 1000
+      # SU_GROUP: 1000
+    # Hardening: the container runs as root to be able to read and truncate the
+    # logs of other containers, but needs nothing else.
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN         # keep the owner of rotated files
+      - DAC_OVERRIDE  # read and truncate logs owned by other users
+      - FOWNER        # keep the mode of rotated files
+      - SETGID        # cron, and the su directive
+      - SETUID        # the su directive
+    security_opt:
+      - no-new-privileges:true  # ignored by "docker stack deploy"
     deploy:
       restart_policy:
         condition: on-failure

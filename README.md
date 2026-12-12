@@ -30,15 +30,17 @@ All environment variables are optional and have default values:
 
 | Variable | Description | Default | Options |
 |----------|-------------|---------|---------|
-| `LOGS_PATH` | Path to log files to rotate | `/logs/*.log` | Any valid path pattern |
+| `LOGS_PATH` | Path to log files to rotate | `/logs/*.log` | One or more absolute path patterns, separated by spaces |
 | `TRIGGER_INTERVAL` | How often to rotate logs | `daily` | `hourly`, `daily`, `weekly`, `monthly`, `yearly` |
-| `MAX_SIZE` | Rotate if log file size reaches this threshold | `NONE` | `NONE` or size (e.g., `1K`, `10M`, `1G`) |
+| `MAX_SIZE` | Rotate if log file size reaches this threshold | `NONE` | `NONE` or size (e.g., `1k`, `10M`, `1G`) |
 | `MAX_AGE` | Remove rotated logs older than N days | `365` | `NONE` or days (e.g., `7`, `30`, `365`) |
-| `MAX_BACKUPS` | Number of backup copies to keep | `365` | Any positive integer |
+| `MAX_BACKUPS` | Number of backup copies to keep | `365` | Any non-negative integer |
 | `DELAYCOMPRESS` | Delay compression of rotated logs until next rotation | `true` | `true`, `false` |
 | `TZ` | Timezone | `UTC` | Any valid timezone (e.g., `Europe/Berlin`) |
-| `SU_USER` | User for logrotate `su` directive (helps with bind mounts on Docker Desktop) | `root` | Any existing user inside container |
-| `SU_GROUP` | Group for logrotate `su` directive | `root` | Any existing group inside container |
+| `SU_USER` | User for the logrotate `su` directive; set it together with `SU_GROUP` when the log directory is writable by a group or by everyone | not set | Numeric UID of the log owner, or a user that exists inside the container |
+| `SU_GROUP` | Group for the logrotate `su` directive | not set | Numeric GID of the log owner, or a group that exists inside the container |
+
+Values are validated at startup. The container stops with an error message if a value is not allowed, for example a `LOGS_PATH` that is not absolute or contains characters other than letters, digits and `_ . / * ? [ ] @ + : , = -`.
 
 ### Docker Compose Example
 
@@ -46,18 +48,16 @@ All environment variables are optional and have default values:
 version: '3.8'
 
 services:
-  # Example service that generates logs
-  traefik:
-    image: traefik:latest
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - logs:/logs  # folder containing access.log file
-    ports:
-      - "80:80"
-      - "443:443"
+  # Example service that generates logs. Replace it with your own service,
+  # for example Traefik with "--accesslog.filepath=/logs/access.log".
+  app:
+    image: alpine:3
     command:
-      - "--accesslog=true"
-      - "--accesslog.filepath=/logs/access.log"
+      - sh
+      - -c
+      - 'while true; do echo "$$(date) example log line" >> /logs/app.log; sleep 1; done'
+    volumes:
+      - logs:/logs  # folder containing app.log
     deploy:
       restart_policy:
         condition: on-failure
@@ -65,7 +65,7 @@ services:
 
   # Logrotate service
   logrotate:
-    image: samuelrunggaldier/logrotate:latest  # Use latest version, or specify a version like 1.0.0
+    image: samuelrunggaldier/logrotate:latest  # Use latest version, or specify a version like 2.0.0
     volumes:
       - logs:/logs
     environment:
@@ -86,9 +86,20 @@ volumes:
     driver: local
 ```
 
+The application has to append to its log file, because logrotate copies the log and then truncates it in place (`copytruncate`).
+
+The [docker-compose.yml](docker-compose.yml) in this repository additionally contains the options described under [Hardening](#hardening).
+
+### When Logs Are Rotated
+
+- At the interval set with `TRIGGER_INTERVAL` (at minute 0 of the hour for `hourly`, otherwise at midnight in the timezone set with `TZ`).
+- If `MAX_SIZE` is set: additionally whenever a log has reached that size. This is checked when the container starts and then every 15 minutes.
+
+Starting or restarting the container does not rotate logs that are below `MAX_SIZE`. If logrotate cannot rotate a file, for example because of missing permissions, the error is written to the container log and the remaining files are still rotated.
+
 ### Run on Docker Desktop (Windows/macOS)
 
-You can run this stack locally with Docker Desktop using Docker Compose. The included `docker-compose.yml` already contains an example app (Traefik) that writes logs for `logrotate` to rotate.
+You can run this stack locally with Docker Desktop using Docker Compose. The included `docker-compose.yml` already contains an example app that writes a log line every second for `logrotate` to rotate.
 
 Steps:
 
@@ -115,7 +126,7 @@ Notes for Windows/macOS:
 - The provided compose file uses a named volume (`logs`), which works out-of-the-box on Docker Desktop. If you prefer a bind mount, use `./logs:/logs` and ensure the project folder is within a directory shared with Docker Desktop (Settings → Resources → File sharing).
 - Timezone can be set via `TZ` (e.g., `Europe/Berlin`).
 - You can change which files are rotated by adjusting `LOGS_PATH` (default `/logs/*.log`).
-- If you use a bind mount (`./logs:/logs`) and see an error like: `error: skipping "/logs/*.log" because parent directory has insecure permissions (...) Set "su" directive in config file`, set `SU_USER` and `SU_GROUP` (e.g., `root`/`root`). This adds `su user group` to the logrotate config to handle Docker Desktop’s permissions semantics.
+- If you use a bind mount (`./logs:/logs`) and see an error like: `error: skipping "/logs/*.log" because parent directory has insecure permissions (...) Set "su" directive in config file`, set `SU_USER` and `SU_GROUP`. This adds `su user group` to the logrotate config. See [The `su` Directive](#the-su-directive) for which values to use.
 
 Run without Compose (optional):
 
@@ -126,8 +137,6 @@ docker run -d --name logrotate \
   -e TRIGGER_INTERVAL=daily \
   -e MAX_SIZE=NONE \
   -e MAX_BACKUPS=365 \
-  -e SU_USER=root \
-  -e SU_GROUP=root \
   -v logs:/logs \
   samuelrunggaldier/logrotate:latest
 ```
@@ -139,6 +148,55 @@ To deploy the stack to a Docker Swarm:
 ```bash
 docker stack deploy -c docker-compose.yml mystack
 ```
+
+## Security
+
+### Hardening
+
+The container runs as root, because it has to read and truncate log files that belong to the users of other containers. It needs nothing else, so the root filesystem can be read-only and all capabilities except the following five can be dropped:
+
+```yaml
+logrotate:
+  image: samuelrunggaldier/logrotate:latest
+  volumes:
+    - logs:/logs
+    # Generated configuration; needed because the root filesystem is read-only
+    - type: tmpfs
+      target: /run/logrotate
+  read_only: true
+  cap_drop:
+    - ALL
+  cap_add:
+    - CHOWN         # keep the owner of rotated files
+    - DAC_OVERRIDE  # read and truncate logs owned by other users
+    - FOWNER        # keep the mode of rotated files
+    - SETGID        # cron, and the su directive
+    - SETUID        # the su directive
+  security_opt:
+    - no-new-privileges:true  # ignored by "docker stack deploy"
+```
+
+These options require version 2.0.0 or later. Older images write their configuration to `/etc` and fail to start with a read-only root filesystem.
+
+### The `su` Directive
+
+logrotate refuses to rotate logs in a directory that is writable by everyone, or by a group other than root, because any user with write access to such a directory could make logrotate act on files of their choice. It reports `parent directory has insecure permissions`. This typically happens with bind mounts on Docker Desktop.
+
+Setting `SU_USER` and `SU_GROUP` tells logrotate which user to rotate as. Prefer the numeric UID and GID that own the log files (see `ls -ln` in the log directory) over `root`: logrotate then has no more access to the volume than the application that writes the logs.
+
+```yaml
+environment:
+  SU_USER: 1000
+  SU_GROUP: 1000
+```
+
+A numeric ID that is unknown inside the container is registered in `/etc/passwd` and `/etc/group` at startup. This needs a writable root filesystem, so it cannot be combined with `read_only: true`. Users and groups that already exist in the image, such as `root` or `nobody`, work with a read-only root filesystem.
+
+### Other Notes
+
+- Whoever can set the environment variables of the container decides which files are rotated and deleted. Treat that as privileged access.
+- Do not mount more than the log directories into the container.
+- To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Common Configurations
 
@@ -206,7 +264,8 @@ docker build -t samuelrunggaldier/logrotate:latest .
 This project uses GitHub Actions for continuous integration and delivery:
 
 1. **Automated Builds**: Every push to the main branch and pull request triggers an automated build.
-2. **Versioned Releases**: Creating a tag with the format `v*` (e.g., `v1.0.0`) triggers a versioned release.
+   Before an image is published, the shell scripts are linted, the [smoke test](TESTING.md) runs and the image is scanned for known vulnerabilities.
+2. **Versioned Releases**: Creating a tag with the format `v*` (e.g., `v2.0.0`) triggers a versioned release.
 3. **Monthly Updates**: The image is automatically rebuilt and published on the first day of each month to ensure it stays up-to-date.
 4. **Docker Hub Publishing**: Successfully built images are automatically published to [Docker Hub](https://hub.docker.com/r/samuelrunggaldier/logrotate).
 
@@ -217,9 +276,9 @@ The Docker images follow semantic versioning:
 | Tag Format | Example | Description |
 |------------|---------|-------------|
 | `latest` | `samuelrunggaldier/logrotate:latest` | Latest stable build from the main branch (updated monthly) |
-| `{version}` | `samuelrunggaldier/logrotate:1.2.3` | Specific version (from git tag v1.2.3) |
-| `{major}.{minor}` | `samuelrunggaldier/logrotate:1.2` | Latest patch version of a specific minor version |
-| `{major}` | `samuelrunggaldier/logrotate:1` | Latest minor.patch version of a specific major version |
+| `{version}` | `samuelrunggaldier/logrotate:2.0.0` | Specific version (from git tag v2.0.0) |
+| `{major}.{minor}` | `samuelrunggaldier/logrotate:2.0` | Latest patch version of a specific minor version |
+| `{major}` | `samuelrunggaldier/logrotate:2` | Latest minor.patch version of a specific major version |
 | `main` | `samuelrunggaldier/logrotate:main` | Latest build from the main branch (same as latest, updated monthly) |
 | `sha-{commit}` | `samuelrunggaldier/logrotate:sha-a1b2c3d` | Build from a specific commit |
 
@@ -228,13 +287,13 @@ To use a specific version in your docker-compose.yml, choose one of these option
 ```yaml
 # Option 1: Use a specific version
 logrotate:
-  image: samuelrunggaldier/logrotate:1.0.0
+  image: samuelrunggaldier/logrotate:2.0.0
 ```
 
 ```yaml
-# Option 2: Use latest 1.x.x version
+# Option 2: Use latest 2.x.x version
 logrotate:
-  image: samuelrunggaldier/logrotate:1
+  image: samuelrunggaldier/logrotate:2
 ```
 
 ```yaml
@@ -242,6 +301,8 @@ logrotate:
 logrotate:
   image: samuelrunggaldier/logrotate:latest
 ```
+
+All changes are listed in the [changelog](CHANGELOG.md). Version 2 contains breaking changes; see [Upgrading from 1.x](CHANGELOG.md#upgrading-from-1x) before switching from a 1.x image.
 
 ## Troubleshooting
 
@@ -256,8 +317,8 @@ logrotate:
 
 ### Container Exiting Unexpectedly
 
-1. Check that the cron daemon is running properly
-2. Verify that the logrotate configuration is valid
+1. Check the container logs. A line starting with `ERROR:` names the environment variable that was rejected
+2. With a read-only root filesystem, make sure a tmpfs is mounted at `/run/logrotate`
 3. Check system resources (memory, disk space)
 
 ### "Destination Already Exists" Error
@@ -281,11 +342,7 @@ This project uses the following third-party components:
 - [Alpine Linux](https://alpinelinux.org/) - Licensed under [GNU General Public License](https://www.gnu.org/licenses/gpl-3.0.en.html)
 - [logrotate](https://github.com/logrotate/logrotate) - Licensed under [GNU General Public License v2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
 - [tzdata](https://www.iana.org/time-zones) - Public Domain
-- [bash](https://www.gnu.org/software/bash/) - Licensed under [GNU General Public License v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
-- [coreutils](https://www.gnu.org/software/coreutils/) - Licensed under [GNU General Public License v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
-- [findutils](https://www.gnu.org/software/findutils/) - Licensed under [GNU General Public License v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
-- [grep](https://www.gnu.org/software/grep/) - Licensed under [GNU General Public License v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
-- [Traefik](https://traefik.io/) (in example configuration) - Licensed under [MIT License](https://github.com/traefik/traefik/blob/master/LICENSE.md)
+- [BusyBox](https://busybox.net/) (shell, cron and gzip; part of Alpine Linux) - Licensed under [GNU General Public License v2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
 
 ## Contributing
 

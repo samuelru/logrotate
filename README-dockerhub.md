@@ -13,11 +13,13 @@ A lightweight Docker image that performs log rotation for other containers runni
 **Choose the right version for your environment:**
 
 - **`latest`**: Latest stable build (updated monthly) - recommended for testing
-- **`1.2.3`**: Specific version (from git tag v1.2.3) - recommended for production
-- **`1.2`**: Latest patch version of a specific minor version - for controlled updates
-- **`1`**: Latest minor.patch version of a specific major version - for automatic updates
+- **`2.0.0`**: Specific version (from git tag v2.0.0) - recommended for production
+- **`2.0`**: Latest patch version of a specific minor version - for controlled updates
+- **`2`**: Latest minor.patch version of a specific major version - for automatic updates
 
-Example: `samuelrunggaldier/logrotate:1.2.3`
+Example: `samuelrunggaldier/logrotate:2.0.0`
+
+Version 2 contains breaking changes. See the [changelog](https://github.com/samuelru/logrotate/blob/main/CHANGELOG.md) before upgrading from 1.x.
 
 ## 🔄 Overview
 
@@ -81,20 +83,27 @@ Notes:
 
 | Variable | Description | Default | Options |
 |----------|-------------|---------|---------|
-| `LOGS_PATH` | Path to log files to rotate | `/logs/*.log` | Any valid path pattern |
+| `LOGS_PATH` | Path to log files to rotate | `/logs/*.log` | One or more absolute path patterns, separated by spaces |
 | `TRIGGER_INTERVAL` | How often to rotate logs | `daily` | `hourly`, `daily`, `weekly`, `monthly`, `yearly` |
-| `MAX_SIZE` | Rotate if log file size reaches this threshold | `NONE` | `NONE` or size (e.g., `1K`, `10M`, `1G`) |
+| `MAX_SIZE` | Rotate if log file size reaches this threshold | `NONE` | `NONE` or size (e.g., `1k`, `10M`, `1G`) |
 | `MAX_AGE` | Remove rotated logs older than N days | `365` | `NONE` or days (e.g., `7`, `30`, `365`) |
-| `MAX_BACKUPS` | Number of backup copies to keep | `365` | Any positive integer |
+| `MAX_BACKUPS` | Number of backup copies to keep | `365` | Any non-negative integer |
 | `DELAYCOMPRESS` | Delay compression of rotated logs until next rotation | `true` | `true`, `false` |
 | `TZ` | Timezone | `UTC` | Any valid timezone (e.g., `Europe/Berlin`) |
-| `SU_USER` | User for logrotate `su` directive (helps with bind mounts on Docker Desktop) | `root` | Any existing user inside container |
-| `SU_GROUP` | Group for logrotate `su` directive | `root` | Any existing group inside container |
+| `SU_USER` | User for the logrotate `su` directive; set it together with `SU_GROUP` when the log directory is writable by a group or by everyone | not set | Numeric UID of the log owner, or a user that exists inside the container |
+| `SU_GROUP` | Group for the logrotate `su` directive | not set | Numeric GID of the log owner, or a group that exists inside the container |
+
+Values are validated at startup; the container stops with an error message if a value is not allowed.
+
+## 🔒 Security
+
+The container runs as root to be able to read and truncate the logs of other containers. It works with a read-only root filesystem (mount a tmpfs at `/run/logrotate`) and with all capabilities dropped except `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID`. See the [hardening section](https://github.com/samuelru/logrotate/blob/main/README.md#hardening) of the full documentation for a complete example and for the `su` directive.
 
 ## 🔗 Links
 
 - [GitHub Repository](https://github.com/samuelru/logrotate)
 - [Full Documentation](https://github.com/samuelru/logrotate/blob/main/README.md)
+- [Changelog](https://github.com/samuelru/logrotate/blob/main/CHANGELOG.md)
 
 ## 📄 License
 
