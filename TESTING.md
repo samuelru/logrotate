@@ -1,8 +1,29 @@
 # Testing the Docker Logrotate Service
 
-Since we can't directly test the Docker image in this environment, here's a guide on how to test the solution in a real Docker environment:
+## Automated Smoke Test
 
-## Testing Steps
+The smoke test needs a running Docker daemon and Bash (on Windows, use Git Bash or WSL). It takes a little over a minute, because it waits for cron to start a job.
+
+```bash
+docker build -t logrotate:test .
+bash tests/smoke.sh logrotate:test
+```
+
+It checks that:
+
+- invalid or malicious environment variables are rejected, for example a line break in `MAX_BACKUPS` that would add a `postrotate` script to the configuration
+- logs are rotated in a hardened container (read-only root filesystem, minimal capabilities), and rotated files keep their owner and mode
+- starting or restarting the container does not rotate logs below `MAX_SIZE`
+- `MAX_BACKUPS` and compression work
+- `docker stop` ends the container immediately
+- the `su` directive works with the numeric UID and GID of the log owner
+- cron starts jobs with the recommended capabilities
+
+The test creates containers and volumes whose names start with `lr-smoke-` and removes them when it ends. The GitHub Actions workflow runs the same test before an image is published.
+
+## Manual Testing
+
+### Testing Steps
 
 1. **Build the Docker image**:
    ```bash
@@ -23,7 +44,7 @@ Since we can't directly test the Docker image in this environment, here's a guid
      --name logrotate-test \
      -v $(pwd)/test-logs:/logs \
      -e TRIGGER_INTERVAL=daily \
-     -e MAX_SIZE=1K \
+     -e MAX_SIZE=1k \
      -e MAX_BACKUPS=5 \
      samuelrunggaldier/logrotate:1.0
    ```
@@ -40,10 +61,12 @@ Since we can't directly test the Docker image in this environment, here's a guid
    ```
 
 6. **Check if rotation occurred**:
+   Size-based rotation is checked every 15 minutes. To rotate right away, run logrotate by hand:
    ```bash
+   docker exec logrotate-test /usr/sbin/logrotate -s /run/logrotate/logrotate.status /run/logrotate/logrotate.conf
    ls -la test-logs/
    ```
-   You should see rotated log files (e.g., test.log-20250725.gz).
+   You should see a rotated log file (e.g., test.log-20250725-120000). It is compressed at the next rotation, unless `DELAYCOMPRESS` is `false`.
 
 7. **Test in a Docker Swarm environment**:
    ```bash
@@ -58,7 +81,7 @@ Since we can't directly test the Docker image in this environment, here's a guid
    docker service logs logrotate-test_logrotate
    ```
 
-## Verification Checklist
+### Verification Checklist
 
 - [ ] Docker image builds successfully
 - [ ] Container starts without errors
@@ -69,14 +92,14 @@ Since we can't directly test the Docker image in this environment, here's a guid
 - [ ] Old rotated logs are deleted according to MAX_BACKUPS
 - [ ] Service works correctly in Docker Swarm
 
-## Potential Issues to Watch For
+### Potential Issues to Watch For
 
-1. **Permission issues**: Ensure the container has proper permissions to access and modify log files.
+1. **Permission issues**: Ensure the container has proper permissions to access and modify log files. With a bind mount, logrotate may report `parent directory has insecure permissions`; see the `su` directive in the README.
 2. **Cron not running**: Check if cron daemon is running properly inside the container.
 3. **Logrotate configuration errors**: Verify the generated logrotate configuration is valid.
 4. **Volume mounting issues**: Ensure volumes are mounted correctly.
 
-## Performance Considerations
+### Performance Considerations
 
 - Monitor the container's resource usage (CPU, memory) during log rotation operations
 - For very large log files, consider adjusting the container's resource limits

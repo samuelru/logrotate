@@ -1,0 +1,4 @@
+# Scripts run inside a Linux container and must keep Unix line endings,
+# also when the repository is checked out on Windows
+*.sh text eol=lf
+Dockerfile text eol=lf

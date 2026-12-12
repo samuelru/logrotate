@@ -1,0 +1,22 @@
+version: 2
+
+updates:
+  # Keeps the commit pins of the GitHub Actions in the workflows up to date
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Wait a week before proposing a new release, so that a compromised
+    # release has time to be noticed and withdrawn
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+
+  # Base image in the Dockerfile
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
