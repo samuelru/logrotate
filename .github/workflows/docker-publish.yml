@@ -6,44 +6,83 @@ on:
       - main
     tags:
       - 'v*'
+      - '[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     branches:
       - main
   schedule:
-    # Run on the first day of every month at 00:00 UTC
+    # Run on the first day of every month at 00:00 UTC.
+    # GitHub disables scheduled workflows after 60 days without repository
+    # activity; re-enable the workflow on the Actions tab if that happens.
     - cron: '0 0 1 * *'
+  # Allows starting a rebuild by hand from the Actions tab
+  workflow_dispatch:
+
+# Third-party actions are pinned to a commit, because a tag can be moved to
+# different code later. Dependabot keeps the pins up to date.
+
+permissions:
+  contents: read
 
 env:
   DOCKER_HUB_REPO: samuelrunggaldier/logrotate
   IMAGE_NAME: logrotate
 
 jobs:
-  build-and-push:
+  test:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint shell scripts
+        run: shellcheck entrypoint.sh tests/smoke.sh
+
+      - name: Build test image
+        run: docker build --pull -t logrotate:test .
+
+      - name: Run smoke test
+        run: bash tests/smoke.sh logrotate:test
+
+      - name: Scan image for known vulnerabilities
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: logrotate:test
+          # Fail on vulnerabilities of severity high or above that have a fix
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+
+  build-and-push:
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up QEMU (for cross-platform builds)
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to Docker Hub
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_TOKEN }}
 
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.DOCKER_HUB_REPO }}
           tags: |
@@ -56,7 +95,7 @@ jobs:
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
@@ -64,12 +103,19 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # Build and publish a multi-architecture image manifest for amd64 and arm64
           platforms: linux/amd64,linux/arm64
+          # Always use the current base image. The monthly and manual rebuilds
+          # exist to pick up package updates, so they must not reuse cached layers.
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          
+          # Attach a software bill of materials and build provenance to the image
+          sbom: true
+          provenance: mode=max
+
       - name: Update Docker Hub Description
         if: github.event_name != 'pull_request'
-        uses: peter-evans/dockerhub-description@v3
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_TOKEN }}
